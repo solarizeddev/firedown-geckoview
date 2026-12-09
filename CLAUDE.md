@@ -302,12 +302,12 @@ a distinct configure/compile failure):
 | host tools (llvm-objdump, cbindgen) | `00-prereqs-arch.sh` packages (`llvm`, `rust-cbindgen`) | "Cannot find llvm-objdump", missing cbindgen |
 
 Still **manual** (version-pinned by Firefox, so we don't fetch blindly): the SDK
-**platform** — `sdkmanager "platforms;android-37.2"` (FF158–161 pin compileSdk
+**platform** — `sdkmanager "platforms;android-37.2"` (FF158–162 pin compileSdk
 major `37` + minor `2` + build-tools `37.0.0` in
 `build/moz.configure/android-sdk.configure`; it was `android-37.1` on FF154–157,
 `android-37.0` on FF153 and `android-36.1` on FF151, so re-check this string on
 a milestone bump) — and the **NDK must be the exact version FF pins: r30 on
-FF158–161** (r29 from FF151 through FF157 — the first NDK move in this repo's
+FF158–162** (r29 from FF151 through FF157 — the first NDK move in this repo's
 history; `python/mozboot/mozboot/android.py` `NDK_VERSION`); configure validates
 it. The Docker path is unaffected by either: `mach bootstrap` is idempotent and
 provisions the newly pinned NDK + platform into `.docker-build/mozbuild` beside
@@ -601,6 +601,18 @@ fetched GeckoView from a locally built one. Checklist: firedown's
   159.0.1 shipped as `159.0.20261102144711` with Mozilla's downloaded libxul
   (the fat-merge bug), so the fix had to ship under another number, and the
   hand-picked `159.0.20261105170000` it got looked unrelated to upstream.
+  **A buildid days after the `FIREFOX_` tag is usually an Android-only
+  respin**, tagged `FIREFOX-ANDROID_<v>_BUILD<n>` / `FIREFOX-ANDROID_<v>_RELEASE`
+  (no matching `FIREFOX_` tag moves). 162.0: `FIREFOX_162_0_RELEASE` was
+  committed 2026-12-02 18:41, but the shipped GeckoView is `…20261204170453`,
+  built from `FIREFOX-ANDROID_162_0_BUILD2` (37 s after its commit). List them
+  with `git ls-remote --tags <firefox> 'refs/tags/FIREFOX-ANDROID_<v>*'` and
+  `git diff --stat` the two tags: if only `mobile/android/fenix|focus|
+  android-components` moved (162.0: one Fenix onboarding file), the
+  `FIREFOX_` tag `bump` derives builds the identical GeckoView, so keep it and
+  just take the respin's buildid. If the respin touches GeckoView or Gecko
+  code, the build must use the `FIREFOX-ANDROID_` tag, which `bump` can't
+  pin yet (it always derives `FIREFOX_<v>_RELEASE`): add a tag override first.
 - It refuses the two half-installed states the publish mechanics above
   describe (no `.aar` beside the POM; `<packaging>pom</packaging>`), warns on
   an empty `<dependencies>` and on a dirty tree (the git tag records the patch
