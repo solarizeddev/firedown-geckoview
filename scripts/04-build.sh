@@ -86,18 +86,46 @@ refresh_configure() {
   rm -f "$obj/config.status" 2>/dev/null || true
 }
 
-# Compilation parallelism. mach auto-detects (all logical cores) when no -j is
-# given; pinning BUILD_JOBS bounds it. Gecko's Rust/LTO link + codegen steps are
-# RAM-hungry, so on a high-core box a full -j$(nproc) can OOM — capping jobs is
-# the usual fix. Applies to every mach build below (the per-ABI compiles; the
-# fat-AAR pass doesn't compile so it's a no-op there). CARGO_BUILD_JOBS bounds
-# the Rust/cargo side to the same value. Empty BUILD_JOBS => mach auto-detect.
-MACH_JOBS=()
-if [ -n "${BUILD_JOBS:-}" ]; then
-  MACH_JOBS=(-j"$BUILD_JOBS")
-  export CARGO_BUILD_JOBS="$BUILD_JOBS"
-  echo "== build jobs: -j$BUILD_JOBS (CARGO_BUILD_JOBS=$BUILD_JOBS) =="
+# Compilation parallelism, sized from MEMORY, not cores. The limit is RAM: the
+# gkrust link (one rustc, ~18 GB at its peak) overlaps the C++ compiles, and
+# each clang++ on a unified Gecko source can take ~3 GB. A fixed -j16 on a
+# 64 GB / 32-thread box ran 15 clang++ beside that rustc and exhausted the
+# machine, taking the desktop with it. So with BUILD_JOBS unset:
+#   budget = the cgroup memory limit when there is one (the Docker run sets
+#            it, see docker/build-in-docker.sh), else MemTotal - 8 GiB (the
+#            desktop's share on a host build);
+#   jobs   = (budget - 20 GiB for the rustc) / 3 GiB, kept within 2..nproc.
+# 46 GiB (the container default on a 64 GB box) gives 8. An exported or
+# configured BUILD_JOBS always wins. Applies to every mach build below (the
+# fat-AAR pass doesn't compile, so it's a no-op there); CARGO_BUILD_JOBS gets
+# the same value for the Rust side.
+mem_budget_kib() {
+  local total limit=""
+  total=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+  if [ -r /sys/fs/cgroup/memory.max ]; then                      # cgroup v2
+    limit=$(cat /sys/fs/cgroup/memory.max)
+  elif [ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then  # cgroup v1
+    limit=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes)
+  fi
+  # "max" (v2) or a huge sentinel (v1) means no limit.
+  if [[ "$limit" =~ ^[0-9]+$ ]] && [ $(( limit / 1024 )) -lt "$total" ]; then
+    echo $(( limit / 1024 ))
+  else
+    echo $(( total - 8 * 1024 * 1024 ))
+  fi
+}
+if [ -z "${BUILD_JOBS:-}" ]; then
+  _budget_gib=$(( $(mem_budget_kib) / 1024 / 1024 ))
+  BUILD_JOBS=$(( (_budget_gib - 20) / 3 ))
+  _ncpu=$(nproc)
+  [ "$BUILD_JOBS" -lt 2 ] && BUILD_JOBS=2
+  [ "$BUILD_JOBS" -gt "$_ncpu" ] && BUILD_JOBS=$_ncpu
+  echo "== memory budget ${_budget_gib} GiB -> $BUILD_JOBS build jobs (set BUILD_JOBS to override) =="
+  unset _budget_gib _ncpu
 fi
+MACH_JOBS=(-j"$BUILD_JOBS")
+export CARGO_BUILD_JOBS="$BUILD_JOBS"
+echo "== build jobs: -j$BUILD_JOBS (CARGO_BUILD_JOBS=$BUILD_JOBS) =="
 
 # Existing Android SDK/NDK (build.env). Export for the gradle step (which reads
 # ANDROID_HOME), and emit --with-android-{sdk,ndk} into each per-ABI mozconfig

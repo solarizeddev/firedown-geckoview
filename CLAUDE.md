@@ -364,6 +364,19 @@ design choices:
   via `mavenLocal()` — `./build.sh sync` as usual.
 - Pass stages through: `./build.sh docker` = `all`; `./build.sh docker build` runs a
   single stage in the container.
+- **Memory, not cores, bounds the build (Dec 2026 OOM).** The old fixed
+  `BUILD_JOBS=16` ran 15 clang++ (~3 GB each on unified sources) beside the
+  gkrust link (one rustc, ~18 GB) and exhausted a 64 GB / 32-thread box,
+  desktop included. Two guards now: the container runs with
+  `--memory=<cap> --memory-swap=<cap>` (default host RAM − 16 GiB, 46g on
+  64 GB; `DOCKER_MEMORY=40g` or `=none`), so an overrun is OOM-killed inside
+  it and the build just fails and re-runs incrementally; and with
+  `BUILD_JOBS` empty (the default) `04-build.sh` sizes `-j`/`CARGO_BUILD_JOBS`
+  from that cap, read back from the container's cgroup (host build: RAM −
+  8 GiB): `(budget − 20 GiB) / 3 GiB`, within 2..nproc, so 8 on that box. A
+  pinned `BUILD_JOBS` still wins. If it OOMs again, lower `BUILD_JOBS` first;
+  the per-job 3 GB and the 20 GB rustc reserve are the knobs in
+  `04-build.sh`.
 
 Our app-facing mozconfig choices (version pin, `--enable-strip`, telemetry/DRM
 prefs, patches `0001`–`0003`, `BUILD_JOBS`) all still apply inside the container —

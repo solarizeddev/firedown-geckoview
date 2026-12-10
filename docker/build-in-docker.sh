@@ -84,7 +84,23 @@ fi
 # true inside the container if they are forwarded here:
 #   ANDROID_TARGETS=x86_64-linux-android ./build.sh docker build   # emulator ABI
 #   BUILD_JOBS=8 ./build.sh docker build                           # bound the RAM
-exec docker run --rm "${DOCKER_TTY[@]}" \
+#
+# Memory cap: a runaway build is OOM-killed INSIDE the container (the build
+# fails and re-runs incrementally) instead of starving the desktop. Default:
+# host RAM less 16 GiB for the desktop and browser (46g on a 64 GB box), with
+# swap equal to it, i.e. none extra. 04-build.sh reads this limit back from the
+# container's cgroup to size the job count. DOCKER_MEMORY=40g picks another
+# cap; DOCKER_MEMORY=none drops it.
+DOCKER_MEM=()
+if [ "${DOCKER_MEMORY:-}" != "none" ]; then
+  if [ -z "${DOCKER_MEMORY:-}" ]; then
+    _total_gib=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1024 / 1024 ))
+    DOCKER_MEMORY="$(( _total_gib > 24 ? _total_gib - 16 : _total_gib * 2 / 3 ))g"
+  fi
+  DOCKER_MEM=(--memory="$DOCKER_MEMORY" --memory-swap="$DOCKER_MEMORY")
+  echo "== container memory limit: $DOCKER_MEMORY (DOCKER_MEMORY=… to change, =none to drop) =="
+fi
+exec docker run --rm "${DOCKER_TTY[@]}" "${DOCKER_MEM[@]}" \
   -e PYTHONUNBUFFERED=1 \
   -e ANDROID_TARGETS \
   -e BUILD_JOBS \
