@@ -1,6 +1,8 @@
 # The checked-out Gecko source tree (tens of GB) — never committed.
 /gecko/
 gecko/
+# …but not the harness's GeckoView stub package (org/mozilla/gecko).
+!/firedown/tests/geckoinputstream/stub/org/mozilla/gecko/
 
 # Build outputs / objdirs.
 objdir*/
