@@ -67,6 +67,7 @@ patch is gated on a marker or canonical content):
 | C++ edit | `firedown/patches/0010-eme-disabled-notice.sh` | When a page asks for Widevine while `media.eme.enabled` is false, `MediaKeySystemAccessManager::RequestMediaKeySystemAccess` refuses it before the app-approval step, so GeckoView never tells the app. This makes that branch ALSO start a `MediaKeySystemAccessPermissionRequest` (once per window, only under `media.eme.require-app-approval`, not when the pref is locked, and AFTER the rejection so the page's path up to it is byte-identical to stock) whose answer is ignored: the page is refused exactly as before. The app turns it into "This page needs DRM, which is turned off · Turn on". Marker `FIREDOWN-EME-DISABLED-NOTICE` (both the `.cpp` and the `.h`). **Fails loudly** if an anchor moved. See "DRM / EME" below. |
 | build-script edit | `firedown/patches/0011-fat-aar-allow-license.sh` | Add `chrome/toolkit/content/global/license.html` (about:license) to `fat_aar.py`'s allow list of per-ABI differences. Our arm64 and x86_64 builds differ there, and the merge stopped with "Disallowed" the first time it was fed our own AARs instead of Mozilla's downloads (fat-AAR 3b below). Harmless: the merge takes only `jni/**` and the per-ABI prefs from its inputs; the fat AAR's own `license.html` comes from the fat pass. Marker `FIREDOWN-FAT-AAR-LICENSE`. **Fails loudly** if the allow list moved. If another file shows up as `Disallowed`, check that it is compared only, never copied from the inputs, before allowing it. |
 | Java edit | `firedown/patches/0012-geckoinputstream-wake-reader.sh` | Make `GeckoInputStream.read()` (the stream behind `WebResponse.body`) honour `close()` and an interrupt from another thread: `close()` calls `notifyAll()`, the wait loop re-checks `mClosed` (→ `IOException("Stream is closed")`), and an `InterruptedException` keeps the thread's interrupt status and throws `InterruptedIOException` instead of being swallowed. Stock, a reader blocked waiting for data wakes only on the next buffer, EOF or the read timeout (`WebResponse` sets 30 s; ~60 s if an interrupt lands, the swallowed interrupt restarting the wait), so the app's Delete/Finish of a direct file download waited for the server (~0.9 s measured with data flowing, up to the timeout on a stall). Why a patch: the class is package-private and the only waking calls (`sendEof`/`sendError`) are Gecko's JNI entry points, which throw on a second EOF; the app-side alternative (poll with a short read timeout and match `IOException("Timed out")` by message) works but rests on a message string. Behaviour change: an interrupt now ends the read with `InterruptedIOException` — the app's engine interrupts after sealing the task (log noise only; a stray interrupt now errors a Gecko-stream download like every other strategy), and GeckoView's own `HttpChannelDataSource` (HLS via media3, which cancels by interrupting) now cancels at once. Data, EOF, `sendError`, the read timeout and `appendBuffer` after close are unchanged. Marker `FIREDOWN-GIS-WAKE`. **Fails loudly** if an anchor moved. **Verify with `firedown/tests/geckoinputstream/run.sh`** (JDK + python3 only, no Gecko build, ~30 s): it takes the stock class from a fetched tree or the published sources jar, applies `0012` to a stand-in tree (anchors + `[skip]` rerun), and runs 14 checks against the patched class (all pass) and the stock one (exactly the 8 `WAKE` checks fail, so the harness keeps its teeth across bumps). Re-run it on every Firefox bump. |
+| C++ edit | `firedown/patches/0013-storage-event-storm.sh` + `0013-FiredownStorageHold.h` | A tab that Gecko has suspended (not on screen) stops taking part in a `storage` event storm between two tabs of a site. Marker `FIREDOWN-STORAGE-STORM` (three files). **Fails loudly** if an anchor moved. See "Storage event storm" below. **Verify with `firedown/tests/storagestorm/run.sh [<gecko tree>]`** (C++ compiler + python3, no Gecko build). |
 | gradle edit | `firedown/patches/0009-restore-release-publication.sh` | Restore the geckoview **`release` Maven publication** FF153 dropped (upstream now publishes debug-only, so `publishReleasePublicationToMavenLocal` — which phase-2 drives — vanished). Appends a **POM-only** release publication (sources + javadoc jars, **no** `from components.release`) that reproduces the 151/152 contract phase-2 depends on: POM + sources + javadoc, no main `.aar` (packaging stamped `pom`), no `.module`. Marker `FIREDOWN-RELEASE-PUBLICATION`. **Fails loudly** if the debug-publication anchor moved. See phase-2 mechanics below. |
 | build flags | `mozconfig/geckoview-release.mozconfig` | Build-level switches: `--enable-geckoview-lite` (artifactId `geckoview` not `geckoview-omni`, and drops the Glean dep), `--disable-crashreporter`, `--disable-parental-controls`, `--enable-strip`/`--enable-install-strip` (shrink libxul), release/Android target. (`--disable-eme` and the telemetry/healthreport/normandy `MOZ_*` vars were removed — FF 151 configure rejects them, "can not be set by mozconfig … accepted from: implied"; those layers are covered by runtime prefs + the non-official build.) |
 
@@ -199,6 +200,33 @@ is low-risk; `filterResponseData` over the synthesized stream is the higher-risk
 higher-value part (it's what lets the app read SW response bodies) and wants
 on-device validation before any per-site inject is retired in its favour — the
 patch *enables* that migration, it doesn't perform it. Cannot be done app-side.
+
+## Storage event storm (`0013`)
+
+On Android Gecko suspends a hidden tab (`dom.suspend_inactive.enabled`), but
+`storage` events still reach it and run its script. A site that writes
+localStorage from its `storage` listener then loops for ever between two of its
+tabs. Seen on niconico (Dec 2026, Galaxy A42): 8,500 events a second, the shared
+content process at 100 % CPU, the third niconico page stuck on about:blank.
+Upstream has the same code up to 164.0a1; keyword searches of Bugzilla, GitHub
+and the web (Dec 31 2026) found no report of it.
+
+`0013`: past 100 localStorage events in a second a SUSPENDED window holds the
+rest (a repeat once, 1024 / 1M characters at most) until it resumes or the storm
+is over (5 s with no event, or a 5 s span with at most 100). Untouched: a
+visible tab (outside its own alert() or sync XHR, which suspend it too), a tab
+kept awake by media, a popup and its opener while one of them is on screen (a
+group is suspended only as a whole), and a hidden tab below that rate: it must still answer another tab's question through storage. Do not
+"simplify" it to dropping or parking every event of a suspended tab; that breaks
+sites that share a session this way. Known limit: a question asked within 5 s of
+such a burst waits for the next change, or for the tab to be shown.
+
+Checked: the harness (decision + a model of the loop), and
+`nsGlobalWindowInner.cpp` compiled against 162.0.2 (x86_64 Linux headers). **Not
+yet run in a real engine.** After the next build, on a phone: two niconico tabs
+plus a third (it must paint, and the content process go idle within seconds:
+`top`), switching between them, and two example.com tabs where the hidden one
+answers a `storage` question.
 
 ## WebAuthn → Credential Manager (the important patch)
 
