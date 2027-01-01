@@ -428,8 +428,20 @@ PYZIP
   cat "$MOZCONFIG"
   echo
 
-  refresh_buildid "$GECKO_SRC/objdir-gv-fat"
-  refresh_configure "$GECKO_SRC/objdir-gv-fat"
+  # The fat objdir is configured --disable-compile-environment, so it has no
+  # buildid.h for refresh_buildid to find, yet its gradle pass kept the OLD
+  # buildid after a GECKOVIEW_BUILD_DATE bump (162.0.20261218144139 published
+  # for a ...140 pin; the POM step then found no ...140 dir). It is a
+  # repackage: a pin it was not made for deletes it whole, and the stamp
+  # records the pin it was made for.
+  FAT_OBJ="$GECKO_SRC/objdir-gv-fat"
+  if [ -n "${MOZ_BUILD_DATE:-}" ] && [ -d "$FAT_OBJ" ] \
+      && [ "$(cat "$FAT_OBJ/.firedown-buildid" 2>/dev/null)" != "$MOZ_BUILD_DATE" ]; then
+    echo "   objdir-gv-fat was made for another buildid -> deleting it (a repackage, rebuilt from the per-ABI AARs)"
+    rm -rf "$FAT_OBJ"
+  fi
+  refresh_buildid "$FAT_OBJ"
+  refresh_configure "$FAT_OBJ"
   # The fat pass does not notice when a per-ABI AAR changes under the same
   # path. Its mach build unpacks each MOZ_ANDROID_FAT_AAR_<ABI> into
   # dist/fat-aar/output (python/mozbuild/mozbuild/action/fat_aar.py), and
@@ -462,6 +474,9 @@ PYZIP
   # `./mach build` above only drives gradle for the DEBUG variant, so the release
   # AAR must be built explicitly here, exactly as phase 1 does per-ABI.
   ./mach gradle geckoview:assembleRelease
+  if [ -n "${MOZ_BUILD_DATE:-}" ]; then
+    echo "$MOZ_BUILD_DATE" > "$FAT_OBJ/.firedown-buildid"
+  fi
   FAT_AAR="$(find "$GECKO_SRC/objdir-gv-fat" -path '*geckoview*outputs/aar*' \
                -name 'geckoview*-release.aar' 2>/dev/null | head -1)"
   if [ -z "$FAT_AAR" ] || [ ! -f "$FAT_AAR" ]; then
